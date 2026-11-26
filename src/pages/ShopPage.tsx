@@ -35,7 +35,15 @@ export default function ShopPage() {
   const [searchInput, setSearchInput] = useState('');
   const [searchParams, setSearchParams] = useSearchParams();
   const [products, setProducts] = useState<Product[]>(fallbackProducts);
-  const searchQuery = (searchParams.get('search') || searchInput).toLowerCase().trim();
+  let rawSearch = searchParams.get('search') ?? searchInput;
+  let decodedSearch = '';
+  try {
+    decodedSearch = rawSearch ? decodeURIComponent(rawSearch) : '';
+  } catch (e) {
+    // Malformed encoding, fallback to empty string
+    decodedSearch = '';
+  }
+  const searchQuery = decodedSearch.toLowerCase().trim();
 
   useEffect(() => {
     fetchProducts().then(setProducts);

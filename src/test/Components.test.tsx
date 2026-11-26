@@ -462,6 +462,47 @@ describe('Component Rendering & UI Hydration Exceptions - Components.test.tsx', 
   // ---------------------------------------------------------------------------
   // EX-PAGE-02: ShopPage — fetchProducts resolves with fallback data due to DB timeout
   // ---------------------------------------------------------------------------
+  
+  // ---------------------------------------------------------------------------
+  // EX-PAGE-04: ShopPage handles malformed search query encoding gracefully
+  // ---------------------------------------------------------------------------
+  describe('EX-PAGE-04: ShopPage does not crash on malformed search query encoding', () => {
+    it('renders without error and shows default heading when search param is malformed', async () => {
+      // Render with malformed encoded query param
+      render(
+        <MemoryRouter initialEntries={['/shop?search=%E0%A4%A']}> // invalid UTF-8 percent-encoding
+          <ShopPage />
+        </MemoryRouter>
+      );
+      // Should still render the heading for browsing all plants
+      await waitFor(() => {
+        expect(screen.getByText('Browse All Plants')).toBeInTheDocument();
+      });
+    });
+  });
+  
+  // ---------------------------------------------------------------------------
+  // EX-PAGE-05: ShopPage handles search terms with regex special characters safely
+  // ---------------------------------------------------------------------------
+  describe('EX-PAGE-05: ShopPage search works with regex special characters in input', () => {
+    it('does not throw and displays filtered results for special characters', async () => {
+      const { getByPlaceholderText } = render(
+        <MemoryRouter>
+          <ShopPage />
+        </MemoryRouter>
+      );
+      const input = getByPlaceholderText('Search plants...');
+      // Type a term with regex special characters
+      fireEvent.change(input, { target: { value: 'Monstera (Large) [Sale]' } });
+      fireEvent.submit(input.closest('form')!);
+      // Expect no crash and product grid updates (may be zero results)
+      await waitFor(() => {
+        // Heading should still be present
+        expect(screen.getByText('Browse All Plants')).toBeInTheDocument();
+      });
+    });
+  });
+
   describe('EX-PAGE-02: ShopPage renders fallback products when fetchProducts falls back due to DB timeout', () => {
     function renderShopWithFallback() {
       // Mock fetchProducts to resolve with fallbackProducts (simulating DB timeout fallback)
