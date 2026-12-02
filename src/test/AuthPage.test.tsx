@@ -3,7 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import AuthPage, { formatAuthError, splitName, isValidEmail, EMAIL_REGEX } from '../pages/AuthPage';
 import { supabase } from '../lib/supabase';
-import type { AuthError } from '@supabase/supabase-js';
+import type { AuthError, User } from '@supabase/supabase-js';
 
 describe('Authentication & Security Boundary Exceptions - AuthPage.tsx', () => {
   beforeEach(() => {
@@ -25,6 +25,15 @@ describe('Authentication & Security Boundary Exceptions - AuthPage.tsx', () => {
       expect(formatAuthError({ message: 'Network request failed' })).toBe('Network error. Please try again.');
       expect(formatAuthError({ message: 'fetch failed' })).toBe('Network error. Please try again.');
       expect(formatAuthError({ message: 'NetworkError when attempting to fetch resource' })).toBe('Network error. Please try again.');
+    });
+
+    it('maps "User already registered" variants to duplicate-account message', () => {
+      expect(formatAuthError({ message: 'User already registered', status: 400 })).toBe(
+        'This email already has an account. Please sign in instead.'
+      );
+      expect(
+        formatAuthError({ message: 'A user with this email address has already been registered' })
+      ).toBe('This email already has an account. Please sign in instead.');
     });
 
     it('returns custom message for other general errors', () => {
@@ -186,6 +195,81 @@ describe('Authentication & Security Boundary Exceptions - AuthPage.tsx', () => {
       } finally {
         Object.defineProperty(navigator, 'onLine', { value: originalOnLine, configurable: true });
       }
+    });
+  });
+
+  describe('EX-AUTH-03: Register with already registered email', () => {
+    it('displays inline warning stating the email already has an account when signUp returns "User already registered"', async () => {
+      vi.spyOn(supabase.auth, 'signUp').mockResolvedValue({
+        data: { user: null, session: null },
+        error: {
+          name: 'AuthApiError',
+          message: 'User already registered',
+          status: 400,
+        } as unknown as AuthError,
+      });
+
+      render(
+        <MemoryRouter>
+          <AuthPage />
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Sign up/i }));
+
+      const nameInput = screen.getByPlaceholderText('Jane Doe') as HTMLInputElement;
+      const emailInput = screen.getByPlaceholderText('you@example.com') as HTMLInputElement;
+      const passwordInput = screen.getByPlaceholderText('At least 6 characters') as HTMLInputElement;
+      const submitButton = screen.getByRole('button', { name: /Create Account/i });
+
+      fireEvent.change(nameInput, { target: { value: 'Jane Doe' } });
+      fireEvent.change(emailInput, { target: { value: 'existing@example.com' } });
+      fireEvent.change(passwordInput, { target: { value: 'password123' } });
+
+      fireEvent.click(submitButton);
+
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toBeInTheDocument();
+        expect(
+          screen.getByText('This email already has an account. Please sign in instead.')
+        ).toBeInTheDocument();
+      });
+
+      expect(nameInput.value).toBe('Jane Doe');
+      expect(emailInput.value).toBe('existing@example.com');
+      expect(passwordInput.value).toBe('password123');
+      expect(submitButton).not.toBeDisabled();
+    });
+
+    it('displays inline warning when signUp returns an obfuscated user with empty identities array', async () => {
+      vi.spyOn(supabase.auth, 'signUp').mockResolvedValue({
+        data: {
+          user: { id: 'existing-user-id', identities: [] } as unknown as User,
+          session: null,
+        },
+        error: null,
+      });
+
+      render(
+        <MemoryRouter>
+          <AuthPage />
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Sign up/i }));
+
+      fireEvent.change(screen.getByPlaceholderText('Jane Doe'), { target: { value: 'Jane Doe' } });
+      fireEvent.change(screen.getByPlaceholderText('you@example.com'), { target: { value: 'existing@example.com' } });
+      fireEvent.change(screen.getByPlaceholderText('At least 6 characters'), { target: { value: 'password123' } });
+
+      fireEvent.click(screen.getByRole('button', { name: /Create Account/i }));
+
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toBeInTheDocument();
+        expect(
+          screen.getByText('This email already has an account. Please sign in instead.')
+        ).toBeInTheDocument();
+      });
     });
   });
   describe('EX-AUTH-04: Register with single word or multi-spaced name', () => {
@@ -429,6 +513,112 @@ describe('Authentication & Security Boundary Exceptions - AuthPage.tsx', () => {
       fireEvent.change(emailInput, { target: { value: 'bademail@' } });
       await waitFor(() => {
         expect(screen.queryByText('Enter a valid email address.')).not.toBeInTheDocument();
+      });
+    });
+  });
+
+  describe('EX-AUTH-06: Rapid form submission disables button and prevents duplicate inflight API calls', () => {
+    it('disables submit button while loading and sends only one login request on rapid clicks', async () => {
+      let resolveSignIn!: (value: Awaited<ReturnType<typeof supabase.auth.signInWithPassword>>) => void;
+      const pendingPromise = new Promise<Awaited<ReturnType<typeof supabase.auth.signInWithPassword>>>(
+        resolve => {
+          resolveSignIn = resolve;
+        }
+      );
+      const signInSpy = vi.spyOn(supabase.auth, 'signInWithPassword').mockReturnValue(pendingPromise);
+
+      render(
+        <MemoryRouter>
+          <AuthPage />
+        </MemoryRouter>
+      );
+
+      fireEvent.change(screen.getByPlaceholderText('you@example.com'), { target: { value: 'user@example.com' } });
+      fireEvent.change(screen.getByPlaceholderText('••••••••'), { target: { value: 'password123' } });
+
+      const submitButton = screen.getByRole('button', { name: /Sign In/i });
+      const form = submitButton.closest('form')!;
+
+      // Rapid succession clicks + form submit in the same tick
+      fireEvent.click(submitButton);
+      fireEvent.click(submitButton);
+      fireEvent.click(submitButton);
+      fireEvent.submit(form);
+
+      expect(signInSpy).toHaveBeenCalledTimes(1);
+
+      await waitFor(() => {
+        expect(submitButton).toBeDisabled();
+        expect(submitButton).toHaveTextContent('Signing in...');
+      });
+
+      // Another click while disabled/loading does not trigger an extra call
+      fireEvent.click(submitButton);
+      fireEvent.submit(form);
+      expect(signInSpy).toHaveBeenCalledTimes(1);
+
+      resolveSignIn({
+        data: { user: null, session: null },
+        error: null,
+      } as unknown as Awaited<ReturnType<typeof supabase.auth.signInWithPassword>>);
+
+      await waitFor(() => {
+        expect(submitButton).toHaveTextContent('Signed in!');
+        expect(submitButton).toBeDisabled();
+      });
+      expect(signInSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('prevents duplicate register calls while inflight and re-enables button on failure for retry', async () => {
+      let rejectSignUp!: (reason?: unknown) => void;
+      const pendingPromise = new Promise<Awaited<ReturnType<typeof supabase.auth.signUp>>>(
+        (_, reject) => {
+          rejectSignUp = reject;
+        }
+      );
+      const signUpSpy = vi.spyOn(supabase.auth, 'signUp').mockReturnValueOnce(pendingPromise);
+
+      render(
+        <MemoryRouter>
+          <AuthPage />
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Sign up/i }));
+
+      fireEvent.change(screen.getByPlaceholderText('Jane Doe'), { target: { value: 'Jane Doe' } });
+      fireEvent.change(screen.getByPlaceholderText('you@example.com'), { target: { value: 'jane@example.com' } });
+      fireEvent.change(screen.getByPlaceholderText('At least 6 characters'), { target: { value: 'password123' } });
+
+      const submitButton = screen.getByRole('button', { name: /Create Account/i });
+
+      fireEvent.click(submitButton);
+      fireEvent.click(submitButton);
+
+      expect(signUpSpy).toHaveBeenCalledTimes(1);
+
+      await waitFor(() => {
+        expect(submitButton).toBeDisabled();
+        expect(submitButton).toHaveTextContent('Creating account...');
+      });
+
+      rejectSignUp(new TypeError('Failed to fetch'));
+
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toBeInTheDocument();
+        expect(submitButton).not.toBeDisabled();
+        expect(submitButton).toHaveTextContent('Create Account');
+      });
+
+      // User can retry after failure
+      signUpSpy.mockResolvedValueOnce({
+        data: { user: null, session: null },
+        error: null,
+      });
+      fireEvent.click(submitButton);
+
+      await waitFor(() => {
+        expect(signUpSpy).toHaveBeenCalledTimes(2);
       });
     });
   });

@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
@@ -47,7 +47,7 @@ export function formatAuthError(err: unknown): string {
     return 'Invalid email or password';
   }
 
-  if (/user already registered|already registered/i.test(rawMessage)) {
+  if (/user already registered|already (?:been )?registered|already exists/i.test(rawMessage)) {
     return 'This email already has an account. Please sign in instead.';
   }
 
@@ -88,6 +88,7 @@ export default function AuthPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [success, setSuccess] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const isSubmittingRef = useRef(false);
   const navigate = useNavigate();
 
   const validate = (): boolean => {
@@ -109,8 +110,11 @@ export default function AuthPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading || success || isSubmittingRef.current) return;
     if (!validate()) return;
-    
+
+    let didSucceed = false;
+    isSubmittingRef.current = true;
     setIsLoading(true);
     setErrors({});
 
@@ -122,13 +126,14 @@ export default function AuthPage() {
         });
 
         if (error) throw error;
-        
+
+        didSucceed = true;
         setSuccess(true);
         setTimeout(() => navigate('/'), 900);
       } else {
         const { firstName, lastName } = splitName(form.name);
 
-        const { error } = await supabase.auth.signUp({
+        const { data, error } = await supabase.auth.signUp({
           email: form.email,
           password: form.password,
           options: {
@@ -141,7 +146,11 @@ export default function AuthPage() {
         });
 
         if (error) throw error;
-        
+        if (data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+          throw { message: 'User already registered', status: 400 };
+        }
+
+        didSucceed = true;
         setSuccess(true);
         setTimeout(() => navigate('/'), 900);
       }
@@ -149,6 +158,9 @@ export default function AuthPage() {
       setErrors({ auth: formatAuthError(err) });
     } finally {
       setIsLoading(false);
+      if (!didSucceed) {
+        isSubmittingRef.current = false;
+      }
     }
   };
 
@@ -158,6 +170,7 @@ export default function AuthPage() {
   };
 
   const switchMode = () => {
+    isSubmittingRef.current = false;
     setMode(m => (m === 'login' ? 'register' : 'login'));
     setErrors({});
     setForm({ name: '', email: '', password: '' });
